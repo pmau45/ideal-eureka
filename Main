@@ -1,0 +1,1164 @@
+import React, { useState, useEffect, useRef } from ‘react’;
+import {
+MapPin, Clock, ChevronLeft, MoreVertical, Send, Mic, CheckCircle,
+X, Users, Camera, ArrowRight, Settings as SettingsIcon, AlertTriangle,
+Radio, Zap, Lock, Trash2
+} from ‘lucide-react’;
+import { useLocalStorage } from ‘./hooks/useLocalStorage’;
+import { useSettings } from ‘./hooks/useSettings’;
+import { storageManager } from ‘./utils/storageManager’;
+import PhotoGallery from ‘./components/PhotoGallery’;
+import Settings from ‘./components/Settings’;
+
+// — GEOLOCATION UTILITIES —
+const calculateHaversine = (lat1, lon1, lat2, lon2) => {
+const R = 3958.8; // Earth radius in miles
+const dLat = ((lat2 - lat1) * Math.PI) / 180;
+const dLon = ((lon2 - lon1) * Math.PI) / 180;
+const a =
+Math.sin(dLat / 2) * Math.sin(dLat / 2) +
+Math.cos((lat1 * Math.PI) / 180) *
+Math.cos((lat2 * Math.PI) / 180) *
+Math.sin(dLon / 2) *
+Math.sin(dLon / 2);
+const c = 2 * Math.atan2(Math.sqrt(a), Math.sqrt(1 - a));
+return R * c;
+};
+
+const getUserLocation = () => {
+return new Promise((resolve, reject) => {
+if (!navigator.geolocation) {
+reject(new Error(‘Geolocation not supported’));
+return;
+}
+
+```
+navigator.geolocation.getCurrentPosition(
+  (position) => {
+    resolve({
+      latitude: position.coords.latitude,
+      longitude: position.coords.longitude,
+      accuracy: position.coords.accuracy,
+    });
+  },
+  (error) => reject(error),
+  {
+    enableHighAccuracy: true,
+    timeout: 10000,
+    maximumAge: 0,
+  }
+);
+```
+
+});
+};
+
+// — MOCK POD DATA —
+const POD_CENTER = { lat: 28.5383, lng: -81.3792 }; // Orlando
+const POD_RADIUS_MILES = 15;
+
+const UPCOMING_PODS = [
+{
+id: 1,
+title: ‘Orlando Evening Pod’,
+startTime: new Date(Date.now() + 2 * 60 * 60 * 1000), // 2 hours from now
+center: POD_CENTER,
+radiusMiles: POD_RADIUS_MILES,
+joinWindowMinutes: 2,
+chatDurationMinutes: 60,
+spotsLeft: 18,
+totalWaiting: 127,
+description: ‘Wholesome blind chats only — no photos until exchange.’,
+rules: ‘Connect through voice & deep questions. Be authentic.’,
+},
+{
+id: 2,
+title: ‘Weekend Brunch Pod’,
+startTime: new Date(Date.now() + 24 * 60 * 60 * 1000), // Tomorrow
+center: POD_CENTER,
+radiusMiles: 10,
+joinWindowMinutes: 2,
+chatDurationMinutes: 45,
+spotsLeft: 5,
+totalWaiting: 95,
+description: ‘Quick connections over virtual brunch vibes.’,
+rules: ‘Light, fun, low pressure. Keep it casual.’,
+},
+];
+
+const MOCK_MATCH = {
+username: ‘AlexR28’,
+age: 28,
+bio: ‘Love hiking and real conversations’,
+qna: [
+{ q: “What’s your perfect weekend?”, a: ‘Exploring new trails’ },
+{ q: ‘Dream travel destination?’, a: ‘Mountains’ },
+{ q: ‘Best date idea?’, a: ‘Picnic in a park’ },
+],
+revealedImage: ‘https://images.unsplash.com/photo-1500648767791-00dcc994a43e?w=400&h=400&fit=crop’,
+phone: ‘(555) 019-2834’,
+instagram: ‘@alex.hikes’,
+distance: 2.3,
+};
+
+const DEFAULT_FORM = {
+username: ‘’,
+age: ‘’,
+bio: ‘’,
+q1: ‘’,
+q2: ‘’,
+q3: ‘’,
+phone: ‘’,
+instagram: ‘’,
+};
+
+// — MAIN APP COMPONENT —
+export default function App() {
+// Run migrations
+useEffect(() => {
+storageManager.migrateData();
+}, []);
+
+// — PERSISTENT STATE —
+const [userProfile, setUserProfile] = useLocalStorage(‘pulse_user_profile’, null);
+const [currentView, setCurrentView] = useLocalStorage(
+‘pulse_app_state’,
+storageManager.hasCompletedProfile() ? ‘home’ : ‘welcome’
+);
+const [activePod, setActivePod] = useLocalStorage(‘pulse_active_pod’, null);
+const [chatEndTime, setChatEndTime] = useLocalStorage(‘pulse_chat_end_time’, null);
+const [exchanges, setExchanges] = useLocalStorage(‘pulse_exchanges’, []);
+const [missedConnections, setMissedConnections] = useLocalStorage(‘pulse_missed’, []);
+const [userPhotos, setUserPhotos] = useLocalStorage(‘pulse_user_photos’, []);
+const [settings, setSettings] = useSettings();
+
+// — LOCAL STATE —
+const [onboardingStep, setOnboardingStep] = useState(1);
+const [formData, setFormData] = useState(DEFAULT_FORM);
+const [locationPermission, setLocationPermission] = useState(null);
+const [userLocation, setUserLocation] = useState(null);
+const [locationError, setLocationError] = useState(null);
+const [isVerifyingLocation, setIsVerifyingLocation] = useState(false);
+const [chatTimer, setChatTimer] = useState(0);
+const [messages, setMessages] = useState([]);
+const [exchangeStatus, setExchangeStatus] = useState(null); // null, ‘sent’, ‘received’, ‘mutual’
+const [showExchangeModal, setShowExchangeModal] = useState(false);
+const [showDestructionModal, setShowDestructionModal] = useState(false);
+const [isRecording, setIsRecording] = useState(false);
+
+// — TIMER LOGIC —
+useEffect(() => {
+if (currentView !== ‘chat’ || !chatEndTime) return;
+
+```
+const interval = setInterval(() => {
+  const now = Date.now();
+  const remaining = Math.max(0, chatEndTime - now);
+  const remainingSeconds = Math.floor(remaining / 1000);
+
+  setChatTimer(remainingSeconds);
+
+  // Warnings with haptic feedback
+  if (remaining === 600000) {
+    showTimerWarning('10 minutes remaining');
+    triggerHaptic('medium');
+  }
+  if (remaining === 300000) {
+    showTimerWarning('5 minutes remaining');
+    triggerHaptic('medium');
+  }
+  if (remaining === 60000) {
+    showTimerWarning('⚠️ 1 MINUTE LEFT ⚠️');
+    triggerHaptic('heavy');
+  }
+
+  // DESTRUCTION
+  if (remaining === 0 && exchangeStatus !== 'mutual') {
+    clearInterval(interval);
+    destroyChat();
+  }
+}, 1000);
+
+return () => clearInterval(interval);
+```
+
+}, [currentView, chatEndTime, exchangeStatus]);
+
+// — HELPERS —
+const formatTime = (seconds) => {
+const m = Math.floor(seconds / 60);
+const s = seconds % 60;
+return `${m.toString().padStart(2, '0')}:${s.toString().padStart(2, '0')}`;
+};
+
+const formatCountdown = (targetDate) => {
+const now = Date.now();
+const diff = targetDate - now;
+if (diff <= 0) return ‘00:00:00’;
+
+```
+const hours = Math.floor(diff / (1000 * 60 * 60));
+const minutes = Math.floor((diff % (1000 * 60 * 60)) / (1000 * 60));
+const seconds = Math.floor((diff % (1000 * 60)) / 1000);
+
+return `${hours.toString().padStart(2, '0')}:${minutes.toString().padStart(2, '0')}:${seconds.toString().padStart(2, '0')}`;
+```
+
+};
+
+const triggerHaptic = (intensity = ‘light’) => {
+if (navigator.vibrate) {
+const patterns = {
+light: [10],
+medium: [30],
+heavy: [50],
+success: [30, 50, 30],
+error: [100, 50, 100, 50, 100],
+};
+navigator.vibrate(patterns[intensity] || patterns.light);
+}
+};
+
+const showTimerWarning = (message) => {
+// In production, this would be a toast/notification
+console.log(‘⏰’, message);
+};
+
+const requestLocationPermission = async () => {
+try {
+const location = await getUserLocation();
+setUserLocation(location);
+setLocationPermission(‘granted’);
+setLocationError(null);
+return location;
+} catch (error) {
+setLocationPermission(‘denied’);
+setLocationError(error.message);
+return null;
+}
+};
+
+const verifyLocationForPod = async (pod) => {
+setIsVerifyingLocation(true);
+try {
+const location = await getUserLocation();
+setUserLocation(location);
+
+```
+  const distance = calculateHaversine(
+    location.latitude,
+    location.longitude,
+    pod.center.lat,
+    pod.center.lng
+  );
+
+  setIsVerifyingLocation(false);
+
+  if (distance <= pod.radiusMiles) {
+    return { success: true, distance: distance.toFixed(1) };
+  } else {
+    return { success: false, distance: distance.toFixed(1), required: pod.radiusMiles };
+  }
+} catch (error) {
+  setIsVerifyingLocation(false);
+  setLocationError(error.message);
+  return { success: false, error: error.message };
+}
+```
+
+};
+
+const joinPod = async (pod) => {
+const verification = await verifyLocationForPod(pod);
+
+```
+if (!verification.success) {
+  if (verification.error) {
+    alert(`Location Error: ${verification.error}`);
+  } else {
+    alert(
+      `You're ${verification.distance} miles away. This Pod requires you to be within ${verification.required} miles.`
+    );
+  }
+  return;
+}
+
+// Simulate matching
+setActivePod({ ...pod, distance: verification.distance });
+const endTime = Date.now() + pod.chatDurationMinutes * 60 * 1000;
+setChatEndTime(endTime);
+setExchangeStatus(null);
+setMessages([
+  { id: 1, from: 'them', text: 'Hey there!', time: new Date() },
+  { id: 2, from: 'me', text: 'Hi! Love your icebreakers', time: new Date() },
+]);
+setCurrentView('chat');
+triggerHaptic('success');
+```
+
+};
+
+const sendExchangeRequest = () => {
+setShowExchangeModal(false);
+setExchangeStatus(‘sent’);
+triggerHaptic(‘medium’);
+
+```
+// Simulate match accepting after 3 seconds
+setTimeout(() => {
+  setExchangeStatus('mutual');
+  triggerHaptic('success');
+}, 3000);
+```
+
+};
+
+const destroyChat = () => {
+triggerHaptic(‘error’);
+setShowDestructionModal(true);
+
+```
+// Add to missed connections
+setMissedConnections([
+  ...missedConnections,
+  {
+    username: MOCK_MATCH.username,
+    age: MOCK_MATCH.age,
+    podName: activePod?.title,
+    date: new Date().toISOString(),
+    reason: 'Timer expired',
+  },
+]);
+
+setTimeout(() => {
+  setShowDestructionModal(false);
+  setActivePod(null);
+  setChatEndTime(null);
+  setCurrentView('home');
+}, 3000);
+```
+
+};
+
+const leaveChat = () => {
+if (confirm(‘Are you sure? Leaving will permanently delete this match.’)) {
+destroyChat();
+}
+};
+
+// — VIEW RENDERERS —
+
+const renderWelcome = () => (
+<div className="flex flex-col h-full bg-[#0A0A0C] text-white px-6 pt-16 pb-8 animate-fade-in">
+<div className="flex-1 flex flex-col justify-center items-center text-center space-y-8">
+<h1 className="text-5xl font-bold tracking-widest text-[#00E5FF]">PULSE</h1>
+<p className="text-xl text-gray-400 max-w-sm leading-relaxed">
+The scheduled, location-locked, zero-photos blind dating experience.
+</p>
+
+```
+    <div className="space-y-4 w-full max-w-sm mt-8">
+      <div className="bg-[#1C1C1E] border border-gray-800 rounded-xl p-4 text-left">
+        <div className="flex items-start gap-3">
+          <Clock className="text-[#00E5FF] shrink-0 mt-1" size={20} />
+          <div>
+            <h3 className="font-semibold text-sm mb-1">Pods open at exact times</h3>
+            <p className="text-xs text-gray-400">No late joins allowed</p>
+          </div>
+        </div>
+      </div>
+
+      <div className="bg-[#1C1C1E] border border-gray-800 rounded-xl p-4 text-left">
+        <div className="flex items-start gap-3">
+          <MapPin className="text-[#00E5FF] shrink-0 mt-1" size={20} />
+          <div>
+            <h3 className="font-semibold text-sm mb-1">Location verified at start</h3>
+            <p className="text-xs text-gray-400">Must be in radius to join</p>
+          </div>
+        </div>
+      </div>
+
+      <div className="bg-[#1C1C1E] border border-gray-800 rounded-xl p-4 text-left">
+        <div className="flex items-start gap-3">
+          <Users className="text-[#00E5FF] shrink-0 mt-1" size={20} />
+          <div>
+            <h3 className="font-semibold text-sm mb-1">100% blind until exchange</h3>
+            <p className="text-xs text-gray-400">No photos shown first</p>
+          </div>
+        </div>
+      </div>
+
+      <div className="bg-[#1C1C1E] border border-gray-800 rounded-xl p-4 text-left">
+        <div className="flex items-start gap-3">
+          <AlertTriangle className="text-[#FF2D55] shrink-0 mt-1" size={20} />
+          <div>
+            <h3 className="font-semibold text-sm mb-1">60-minute countdown</h3>
+            <p className="text-xs text-gray-400">Exchange before 0:00 or lose forever</p>
+          </div>
+        </div>
+      </div>
+
+      <div className="bg-[#1C1C1E] border border-gray-800 rounded-xl p-4 text-left">
+        <div className="flex items-start gap-3">
+          <Lock className="text-[#FF2D55] shrink-0 mt-1" size={20} />
+          <div>
+            <h3 className="font-semibold text-sm mb-1">Permanent blacklist</h3>
+            <p className="text-xs text-gray-400">Missed exchanges = never match again</p>
+          </div>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <button
+    onClick={() => setCurrentView('onboarding')}
+    className="w-full bg-[#FF2D55] text-white font-bold py-4 rounded-xl text-lg shadow-glow-pink"
+  >
+    I Understand — Let's Go
+  </button>
+</div>
+```
+
+);
+
+const renderOnboarding = () => {
+const handleNext = () => {
+if (onboardingStep < 3) {
+setOnboardingStep((prev) => prev + 1);
+} else {
+setUserProfile(formData);
+setCurrentView(‘location-permission’);
+setFormData(DEFAULT_FORM);
+}
+};
+
+```
+const isStep1Valid = formData.username && formData.age && formData.bio;
+const isStep2Valid = formData.q1 && formData.q2 && formData.q3;
+const isStep3Valid = formData.phone;
+
+return (
+  <div className="flex flex-col h-full bg-[#0A0A0C] text-white px-6 pt-16 pb-8 animate-fade-in">
+    <div className="flex justify-between items-center mb-8">
+      <h1 className="text-2xl font-bold tracking-widest text-[#00E5FF]">PULSE</h1>
+      <div className="text-gray-500 font-medium">Step {onboardingStep} of 3</div>
+    </div>
+
+    <div className="w-full bg-gray-800 h-1.5 rounded-full mb-10 overflow-hidden">
+      <div
+        className="h-full bg-[#FF2D55] transition-all duration-300"
+        style={{ width: `${(onboardingStep / 3) * 100}%` }}
+      ></div>
+    </div>
+
+    <div className="flex-1 overflow-y-auto hide-scrollbar">
+      {onboardingStep === 1 && (
+        <div className="space-y-6">
+          <h2 className="text-3xl font-semibold mb-2">Who are you?</h2>
+          <p className="text-gray-400 mb-8">Basic info for your blind profile.</p>
+
+          <div>
+            <label className="text-sm text-gray-400 mb-1 block">First Name</label>
+            <input
+              type="text"
+              value={formData.username}
+              onChange={(e) => setFormData({ ...formData, username: e.target.value })}
+              className="w-full bg-[#1C1C1E] border border-gray-700 rounded-xl px-4 py-4 text-white focus:border-[#00E5FF] focus:outline-none transition-colors"
+              placeholder="e.g. Preston"
+            />
+          </div>
+
+          <div>
+            <label className="text-sm text-gray-400 mb-1 block">Age</label>
+            <input
+              type="number"
+              value={formData.age}
+              onChange={(e) => setFormData({ ...formData, age: e.target.value })}
+              className="w-full bg-[#1C1C1E] border border-gray-700 rounded-xl px-4 py-4 text-white focus:border-[#00E5FF] focus:outline-none transition-colors"
+              placeholder="e.g. 26"
+            />
+          </div>
+
+          <div>
+            <label className="text-sm text-gray-400 mb-1 block">Bio (One Liner)</label>
+            <input
+              type="text"
+              value={formData.bio}
+              onChange={(e) => setFormData({ ...formData, bio: e.target.value })}
+              className="w-full bg-[#1C1C1E] border border-gray-700 rounded-xl px-4 py-4 text-white focus:border-[#00E5FF] focus:outline-none transition-colors"
+              placeholder="e.g. Love hiking and real conversations"
+            />
+          </div>
+        </div>
+      )}
+
+      {onboardingStep === 2 && (
+        <div className="space-y-6">
+          <h2 className="text-3xl font-semibold mb-2">The Icebreakers</h2>
+          <p className="text-gray-400 mb-8">This is all your match will see during blind chat.</p>
+
+          <div>
+            <label className="text-sm text-[#00E5FF] font-medium mb-1 block">
+              What's your perfect weekend?
+            </label>
+            <input
+              type="text"
+              value={formData.q1}
+              onChange={(e) => setFormData({ ...formData, q1: e.target.value })}
+              className="w-full bg-[#1C1C1E] border border-gray-700 rounded-xl px-4 py-4 text-white focus:border-[#00E5FF] focus:outline-none"
+              placeholder="e.g. Farmers market and a hike"
+            />
+          </div>
+
+          <div>
+            <label className="text-sm text-[#00E5FF] font-medium mb-1 block">
+              Dream travel destination?
+            </label>
+            <input
+              type="text"
+              value={formData.q2}
+              onChange={(e) => setFormData({ ...formData, q2: e.target.value })}
+              className="w-full bg-[#1C1C1E] border border-gray-700 rounded-xl px-4 py-4 text-white focus:border-[#00E5FF] focus:outline-none"
+              placeholder="e.g. Tokyo, Japan"
+            />
+          </div>
+
+          <div>
+            <label className="text-sm text-[#00E5FF] font-medium mb-1 block">
+              Best date idea?
+            </label>
+            <input
+              type="text"
+              value={formData.q3}
+              onChange={(e) => setFormData({ ...formData, q3: e.target.value })}
+              className="w-full bg-[#1C1C1E] border border-gray-700 rounded-xl px-4 py-4 text-white focus:border-[#00E5FF] focus:outline-none"
+              placeholder="e.g. Grabbing coffee and wandering"
+            />
+          </div>
+        </div>
+      )}
+
+      {onboardingStep === 3 && (
+        <div className="space-y-6">
+          <h2 className="text-3xl font-semibold mb-2">The Reveal</h2>
+          <p className="text-gray-400 mb-8">
+            What gets unlocked if you both hit "Exchange Info" before time runs out.
+          </p>
+
+          <div>
+            <label className="text-sm text-gray-400 mb-3 block">Profile Photos</label>
+            <PhotoGallery photos={userPhotos} onPhotosChange={setUserPhotos} />
+            <p className="text-xs text-gray-600 mt-2">
+              Photos stay hidden during blind chat. Only revealed after mutual exchange.
+            </p>
+          </div>
+
+          <div>
+            <label className="text-sm text-gray-400 mb-1 block">Phone Number (Required)</label>
+            <input
+              type="tel"
+              value={formData.phone}
+              onChange={(e) => setFormData({ ...formData, phone: e.target.value })}
+              className="w-full bg-[#1C1C1E] border border-gray-700 rounded-xl px-4 py-4 text-white focus:border-[#FF2D55] focus:outline-none"
+              placeholder="(555) 000-0000"
+            />
+          </div>
+
+          <div>
+            <label className="text-sm text-gray-400 mb-1 block">
+              Instagram Handle (Optional)
+            </label>
+            <input
+              type="text"
+              value={formData.instagram}
+              onChange={(e) => setFormData({ ...formData, instagram: e.target.value })}
+              className="w-full bg-[#1C1C1E] border border-gray-700 rounded-xl px-4 py-4 text-white focus:border-[#FF2D55] focus:outline-none"
+              placeholder="@username"
+            />
+          </div>
+        </div>
+      )}
+    </div>
+
+    <div className="pt-6 space-y-3">
+      {onboardingStep > 1 && (
+        <button
+          onClick={() => setOnboardingStep((prev) => prev - 1)}
+          className="w-full bg-[#1C1C1E] border border-gray-700 text-white font-medium py-4 rounded-xl"
+        >
+          Back
+        </button>
+      )}
+      <button
+        onClick={handleNext}
+        disabled={
+          (onboardingStep === 1 && !isStep1Valid) ||
+          (onboardingStep === 2 && !isStep2Valid) ||
+          (onboardingStep === 3 && !isStep3Valid)
+        }
+        className="w-full bg-[#FF2D55] text-white font-bold py-4 rounded-xl disabled:opacity-50 disabled:cursor-not-allowed"
+      >
+        {onboardingStep === 3 ? 'Complete Profile' : 'Continue'}
+      </button>
+    </div>
+  </div>
+);
+```
+
+};
+
+const renderLocationPermission = () => (
+<div className="flex flex-col h-full bg-[#0A0A0C] text-white px-6 pt-16 pb-8 animate-fade-in items-center justify-center">
+<MapPin size={80} className="text-[#00E5FF] mb-8" />
+
+```
+  <h2 className="text-3xl font-bold mb-4 text-center">Location Required</h2>
+  
+  <p className="text-gray-400 text-center mb-8 max-w-sm leading-relaxed">
+    Pulse needs your location to:
+  </p>
+
+  <div className="space-y-3 w-full max-w-sm mb-12">
+    <div className="flex items-center gap-3 text-sm">
+      <CheckCircle className="text-[#00E5FF] shrink-0" size={20} />
+      <span>Verify you're in Pod radius</span>
+    </div>
+    <div className="flex items-center gap-3 text-sm">
+      <CheckCircle className="text-[#00E5FF] shrink-0" size={20} />
+      <span>Show distance to matches</span>
+    </div>
+    <div className="flex items-center gap-3 text-sm">
+      <CheckCircle className="text-[#00E5FF] shrink-0" size={20} />
+      <span>Find nearby Pods</span>
+    </div>
+  </div>
+
+  <p className="text-xs text-gray-600 text-center mb-8 max-w-xs">
+    We only check when you join a Pod. Never tracked 24/7.
+  </p>
+
+  {locationError && (
+    <div className="bg-[#FF2D55]/10 border border-[#FF2D55] rounded-xl p-4 mb-6 w-full max-w-sm">
+      <p className="text-sm text-[#FF2D55]">{locationError}</p>
+    </div>
+  )}
+
+  <button
+    onClick={async () => {
+      const location = await requestLocationPermission();
+      if (location) {
+        setCurrentView('home');
+      }
+    }}
+    className="w-full max-w-sm bg-[#FF2D55] text-white font-bold py-4 rounded-xl mb-3"
+  >
+    Enable Location
+  </button>
+
+  <button
+    onClick={() => setCurrentView('home')}
+    className="w-full max-w-sm text-gray-500 font-medium py-3 rounded-xl"
+  >
+    Skip for Now
+  </button>
+</div>
+```
+
+);
+
+const renderHome = () => {
+const nextPod = UPCOMING_PODS[0];
+const isPodLive = nextPod && Date.now() >= nextPod.startTime.getTime();
+const isPodJoinable =
+isPodLive && Date.now() <= nextPod.startTime.getTime() + nextPod.joinWindowMinutes * 60 * 1000;
+
+```
+return (
+  <div className="flex flex-col h-full bg-[#0A0A0C] text-white overflow-y-auto animate-fade-in">
+    {/* Header */}
+    <div className="flex items-center justify-between px-5 pt-12 pb-6 border-b border-gray-800">
+      <h1 className="text-2xl font-bold tracking-widest text-[#00E5FF]">PULSE</h1>
+      <button onClick={() => setCurrentView('settings')} className="p-2 text-gray-400">
+        <SettingsIcon size={24} />
+      </button>
+    </div>
+
+    {/* Next Pod */}
+    <div className="px-5 py-8">
+      {nextPod && (
+        <div className="bg-[#1C1C1E] border border-gray-800 rounded-2xl p-6 space-y-6">
+          <div className="text-center">
+            <h2 className="text-sm text-gray-400 mb-2">
+              {isPodLive ? '🔴 LIVE NOW' : 'NEXT POD OPENS IN'}
+            </h2>
+            <div className="text-4xl font-light tracking-tight mb-4">
+              {isPodLive ? (
+                <span className="text-[#FF2D55] animate-pulse">JOIN NOW</span>
+              ) : (
+                <span className="text-white timer-glow">
+                  {formatCountdown(nextPod.startTime.getTime())}
+                </span>
+              )}
+            </div>
+          </div>
+
+          <div>
+            <h3 className="text-2xl font-bold mb-2">{nextPod.title}</h3>
+            <p className="text-gray-400 text-sm mb-4">{nextPod.description}</p>
+
+            <div className="space-y-2 text-sm">
+              <div className="flex items-center gap-2">
+                <Clock className="text-[#00E5FF]" size={16} />
+                <span>
+                  {nextPod.startTime.toLocaleTimeString('en-US', {
+                    hour: 'numeric',
+                    minute: '2-digit',
+                  })}{' '}
+                  EST
+                </span>
+              </div>
+              <div className="flex items-center gap-2">
+                <MapPin className="text-[#00E5FF]" size={16} />
+                <span>{nextPod.radiusMiles}-mile radius required</span>
+              </div>
+              <div className="flex items-center gap-2">
+                <Users className="text-[#00E5FF]" size={16} />
+                <span>{nextPod.totalWaiting} people waiting</span>
+              </div>
+            </div>
+
+            {userLocation && (
+              <div className="mt-4 bg-[#0A0A0C] border border-gray-800 rounded-xl p-3">
+                <p className="text-xs text-gray-400 mb-1">Your Location Status</p>
+                <p className="text-sm font-medium flex items-center gap-2">
+                  <CheckCircle className="text-[#00E5FF]" size={16} />
+                  Location verified
+                </p>
+              </div>
+            )}
+          </div>
+
+          {isPodJoinable ? (
+            <button
+              onClick={() => joinPod(nextPod)}
+              disabled={isVerifyingLocation}
+              className="w-full bg-[#FF2D55] text-white font-bold py-4 rounded-xl text-lg shadow-glow-pink pulse-button"
+            >
+              {isVerifyingLocation ? 'Verifying Location...' : '⚡ JOIN NOW - DON\'T MISS OUT'}
+            </button>
+          ) : isPodLive ? (
+            <div className="text-center text-gray-500 py-4">
+              <Lock className="mx-auto mb-2" size={24} />
+              <p className="text-sm">Pod locked - join window closed</p>
+            </div>
+          ) : (
+            <button
+              disabled
+              className="w-full bg-gray-800 text-gray-600 font-bold py-4 rounded-xl text-lg cursor-not-allowed"
+            >
+              Pod Opens at {nextPod.startTime.toLocaleTimeString('en-US', { hour: 'numeric', minute: '2-digit' })}
+            </button>
+          )}
+
+          {!isPodLive && (
+            <p className="text-center text-[#00E5FF] text-xs font-medium">
+              ⏱ Join window: {nextPod.joinWindowMinutes} minutes after start time
+            </p>
+          )}
+        </div>
+      )}
+    </div>
+
+    {/* Upcoming Pods */}
+    <div className="px-5 pb-8">
+      <h3 className="text-sm font-semibold uppercase tracking-widest text-gray-500 mb-4">
+        Coming Up
+      </h3>
+      {UPCOMING_PODS.slice(1).map((pod) => (
+        <div
+          key={pod.id}
+          className="bg-[#1C1C1E] border border-gray-800 rounded-xl p-4 mb-3"
+        >
+          <h4 className="font-bold mb-1">{pod.title}</h4>
+          <div className="flex items-center gap-4 text-xs text-gray-400">
+            <span className="flex items-center gap-1">
+              <Clock size={14} />
+              {pod.startTime.toLocaleDateString('en-US', { weekday: 'short' })}{' '}
+              {pod.startTime.toLocaleTimeString('en-US', { hour: 'numeric', minute: '2-digit' })}
+            </span>
+            <span className="flex items-center gap-1">
+              <MapPin size={14} />
+              {pod.radiusMiles} mi
+            </span>
+          </div>
+        </div>
+      ))}
+    </div>
+
+    {/* Connections */}
+    {exchanges.length > 0 && (
+      <div className="px-5 pb-8">
+        <h3 className="text-sm font-semibold uppercase tracking-widest text-gray-500 mb-4">
+          Your Connections
+        </h3>
+        {exchanges.map((ex, idx) => (
+          <div key={idx} className="bg-[#1C1C1E] border border-gray-800 rounded-xl p-4 mb-3 flex items-center gap-3">
+            <div className="w-12 h-12 rounded-full bg-gray-800 overflow-hidden">
+              {ex.photo && <img src={ex.photo} alt="" className="w-full h-full object-cover" />}
+            </div>
+            <div className="flex-1">
+              <h4 className="font-bold">{ex.username}</h4>
+              <p className="text-xs text-gray-400">{ex.podName} • {new Date(ex.date).toLocaleDateString()}</p>
+            </div>
+          </div>
+        ))}
+      </div>
+    )}
+  </div>
+);
+```
+
+};
+
+const renderChat = () => {
+const timeLeft = chatTimer;
+const isUrgent = timeLeft < 300; // Last 5 minutes
+const isCritical = timeLeft < 60; // Last minute
+
+```
+return (
+  <div className="flex flex-col h-full bg-[#111113] text-white relative animate-fade-in">
+    {/* Header with Timer */}
+    <div className="pt-12 pb-4 px-5 flex justify-between items-start border-b border-gray-800 bg-[#0A0A0C] shadow-lg z-10">
+      <h1 className="text-xl font-bold tracking-widest text-white">PULSE</h1>
+      <div className="text-center">
+        <div
+          className={`text-4xl font-light tracking-tight ${
+            isCritical ? 'text-[#FF2D55] animate-pulse-fast' : isUrgent ? 'text-[#FF2D55]' : 'text-white'
+          } timer-glow`}
+        >
+          {formatTime(timeLeft)}
+        </div>
+        <div className={`text-sm font-medium ${isCritical ? 'text-[#FF2D55]' : 'text-gray-400'}`}>
+          remaining
+        </div>
+      </div>
+      <button onClick={leaveChat} className="p-2 text-gray-400">
+        <MoreVertical size={24} />
+      </button>
+    </div>
+
+    {/* Timer Warning */}
+    <div className="px-5 py-3 bg-[#0A0A0C] border-b border-gray-800">
+      <p className="text-center text-xs text-gray-500">
+        {isCritical
+          ? '⚠️ FINAL SECONDS - EXCHANGE NOW OR LOSE FOREVER'
+          : isUrgent
+          ? '⏰ Less than 5 minutes left'
+          : 'This chat self-destructs at 0:00 forever'}
+      </p>
+    </div>
+
+    {/* Chat Content */}
+    <div className="flex-1 overflow-y-auto px-5 py-6 space-y-6 pb-40">
+      {/* Match Profile Summary */}
+      <div className="bg-[#1C1C1E] border border-gray-800 rounded-2xl p-5">
+        <div className="flex items-center gap-3 mb-4">
+          <div className="w-12 h-12 bg-gray-800 border border-gray-700 rounded-full flex items-center justify-center">
+            <Users size={20} className="text-gray-500" />
+          </div>
+          <div>
+            <h3 className="font-bold text-lg">Matched in {activePod?.title.split(' ')[0]} Pod</h3>
+            <p className="text-gray-400 text-sm">
+              {MOCK_MATCH.username} · {MOCK_MATCH.age} · ~{MOCK_MATCH.distance} mi
+            </p>
+          </div>
+        </div>
+        <p className="text-gray-300 font-medium mb-4">{MOCK_MATCH.bio}</p>
+
+        <div className="space-y-3">
+          {MOCK_MATCH.qna.map((item, idx) => (
+            <div key={idx} className="text-sm bg-[#0A0A0C] p-3 rounded-lg border border-gray-800">
+              <span className="font-semibold text-[#00E5FF] block mb-1">{item.q}</span>
+              <span className="text-gray-300">{item.a}</span>
+            </div>
+          ))}
+        </div>
+      </div>
+
+      {/* Messages */}
+      <div className="space-y-4">
+        {messages.map((msg) => (
+          <div key={msg.id} className={`flex ${msg.from === 'me' ? 'justify-end' : 'justify-start'}`}>
+            <div
+              className={`px-4 py-3 rounded-2xl max-w-[80%] text-sm ${
+                msg.from === 'me'
+                  ? 'bg-[#3A3A3C] rounded-tr-sm'
+                  : 'bg-[#2C2C2E] rounded-tl-sm'
+              }`}
+            >
+              {msg.text}
+              <span className="text-gray-500 text-xs ml-2">
+                {msg.time.toLocaleTimeString('en-US', { hour: 'numeric', minute: '2-digit' })}
+              </span>
+            </div>
+          </div>
+        ))}
+      </div>
+    </div>
+
+    {/* Input Area */}
+    <div className="absolute bottom-0 left-0 w-full p-4 bg-[#0A0A0C] border-t border-gray-800 backdrop-blur-md bg-opacity-95 space-y-3">
+      {/* Message Input */}
+      <div className="flex items-center gap-3">
+        <div className="flex-1 bg-[#1C1C1E] border border-gray-700 rounded-full px-4 py-3 text-gray-400 text-sm flex justify-between items-center">
+          Voice message
+          <div className="w-2 h-2 rounded-full bg-gray-500 animate-pulse"></div>
+        </div>
+        <button
+          onClick={() => {
+            setIsRecording(!isRecording);
+            triggerHaptic('light');
+          }}
+          className={`p-3 rounded-full text-white shrink-0 transition-colors ${
+            isRecording ? 'bg-[#FF2D55]' : 'bg-gray-800'
+          }`}
+        >
+          <Mic size={20} />
+        </button>
+      </div>
+
+      {/* Exchange Info Button */}
+      {exchangeStatus === null && (
+        <button
+          onClick={() => {
+            setShowExchangeModal(true);
+            triggerHaptic('medium');
+          }}
+          className="w-full bg-[#FF2D55] text-white font-bold py-4 rounded-full text-lg shadow-glow-pink pulse-button"
+        >
+          ⚠️ EXCHANGE INFO TO UNLOCK ⚠️
+        </button>
+      )}
+
+      {exchangeStatus === 'sent' && (
+        <div className="w-full bg-[#1C1C1E] border border-[#00E5FF] text-[#00E5FF] font-bold py-4 rounded-full text-center">
+          ⏳ Waiting for {MOCK_MATCH.username} to accept...
+        </div>
+      )}
+
+      {exchangeStatus === 'mutual' && (
+        <div className="w-full bg-[#30D158] text-white font-bold py-4 rounded-full text-center flex items-center justify-center gap-2">
+          <CheckCircle size={20} />
+          Connection Saved Forever
+        </div>
+      )}
+    </div>
+
+    {/* Exchange Confirmation Modal */}
+    {showExchangeModal && (
+      <div className="absolute inset-0 bg-[#0A0A0C]/90 backdrop-blur-md z-50 flex items-center justify-center p-6 animate-fade-in">
+        <div className="bg-[#1C1C1E] border border-gray-700 rounded-3xl p-8 w-full max-w-sm text-center">
+          <AlertTriangle className="text-[#FF2D55] mx-auto mb-4" size={48} />
+          <h2 className="text-2xl font-bold mb-4">Exchange Information?</h2>
+          <p className="text-gray-400 mb-6 leading-relaxed">
+            This will unlock for BOTH:
+          </p>
+          <div className="space-y-2 mb-8 text-left">
+            <div className="flex items-center gap-2">
+              <CheckCircle className="text-[#00E5FF]" size={16} />
+              <span className="text-sm">Full photo gallery</span>
+            </div>
+            <div className="flex items-center gap-2">
+              <CheckCircle className="text-[#00E5FF]" size={16} />
+              <span className="text-sm">Phone number</span>
+            </div>
+            <div className="flex items-center gap-2">
+              <CheckCircle className="text-[#00E5FF]" size={16} />
+              <span className="text-sm">Instagram handle</span>
+            </div>
+          </div>
+          <p className="text-xs text-gray-500 mb-6">You can't undo this.</p>
+          <button
+            onClick={sendExchangeRequest}
+            className="w-full bg-[#FF2D55] text-white font-bold py-4 rounded-full mb-3"
+          >
+            I'm Ready - Send Exchange
+          </button>
+          <button
+            onClick={() => setShowExchangeModal(false)}
+            className="w-full text-gray-500 font-medium py-3 rounded-full"
+          >
+            Not Yet
+          </button>
+        </div>
+      </div>
+    )}
+
+    {/* Success Modal */}
+    {exchangeStatus === 'mutual' && (
+      <div className="absolute inset-0 bg-[#0A0A0C]/90 backdrop-blur-md z-50 flex items-center justify-center p-6 animate-fade-in">
+        <div className="bg-[#1C1C1E] border border-gray-700 rounded-3xl p-8 w-full max-w-sm flex flex-col items-center text-center relative overflow-hidden">
+          {/* Confetti */}
+          <div className="absolute top-4 left-4 w-2 h-4 bg-cyan-400 rotate-45 rounded-sm"></div>
+          <div className="absolute top-10 right-8 w-3 h-3 bg-pink-500 rounded-full"></div>
+          <div className="absolute bottom-20 left-10 w-4 h-2 bg-purple-400 -rotate-12 rounded-sm"></div>
+
+          <h2 className="text-3xl font-bold text-[#00E5FF] mb-6">✨ Connection Saved! ✨</h2>
+
+          <div className="w-20 h-20 bg-[#30D158] rounded-full flex items-center justify-center mb-6 shadow-glow-green">
+            <CheckCircle size={40} className="text-white" />
+          </div>
+
+          <p className="text-gray-300 mb-8 leading-relaxed">
+            You connected before time ran out — this match is saved forever.
+          </p>
+
+          <h3 className="font-semibold text-white mb-4">Unlocked Profile</h3>
+
+          <img
+            src={MOCK_MATCH.revealedImage}
+            alt="Match"
+            className="w-24 h-24 rounded-full border-4 border-[#1C1C1E] shadow-lg object-cover mb-4"
+          />
+
+          <p className="text-white font-medium text-lg">{MOCK_MATCH.phone}</p>
+          <p className="text-gray-400 text-sm mb-8">Instagram {MOCK_MATCH.instagram}</p>
+
+          <button
+            onClick={() => {
+              setExchanges([
+                ...exchanges,
+                {
+                  username: MOCK_MATCH.username,
+                  age: MOCK_MATCH.age,
+                  photo: MOCK_MATCH.revealedImage,
+                  phone: MOCK_MATCH.phone,
+                  instagram: MOCK_MATCH.instagram,
+                  podName: activePod?.title,
+                  date: new Date().toISOString(),
+                },
+              ]);
+              setActivePod(null);
+              setChatEndTime(null);
+              setCurrentView('home');
+            }}
+            className="w-full bg-[#FF2D55] text-white font-bold py-4 rounded-full mb-3"
+          >
+            Save Contact & Return Home
+          </button>
+        </div>
+      </div>
+    )}
+
+    {/* Destruction Modal */}
+    {showDestructionModal && (
+      <div className="absolute inset-0 bg-black z-50 flex items-center justify-center p-6 animate-glitch">
+        <div className="text-center">
+          <div className="text-6xl font-light text-[#FF2D55] mb-8 timer-glow">00:00</div>
+          <h2 className="text-3xl font-bold text-white mb-4">TIME'S UP</h2>
+          <div className="text-gray-400 mb-8 leading-relaxed max-w-sm">
+            <p className="mb-4">This connection has been permanently deleted.</p>
+            <p>
+              You will never see {MOCK_MATCH.username} in any future Pod.
+            </p>
+          </div>
+          <div className="flex items-center justify-center gap-2 text-gray-600">
+            <Lock size={20} />
+            <span className="text-sm">Permanently blocked</span>
+          </div>
+        </div>
+      </div>
+    )}
+  </div>
+);
+```
+
+};
+
+const renderSettings = () => (
+<Settings
+settings={settings}
+onSettingsChange={setSettings}
+onBack={() => setCurrentView(‘home’)}
+onClearData={() => {
+if (confirm(‘This will delete all your data. Are you sure?’)) {
+storageManager.clearAllData();
+window.location.reload();
+}
+}}
+/>
+);
+
+// — MAIN RENDER —
+return (
+<div className="w-full h-screen bg-black flex justify-center items-center font-sans overflow-hidden">
+<style>{`
+.hide-scrollbar::-webkit-scrollbar { display: none; }
+.hide-scrollbar { -ms-overflow-style: none; scrollbar-width: none; }
+
+```
+    .animate-fade-in { 
+      animation: fadeIn 0.3s ease-out forwards; 
+    }
+    @keyframes fadeIn { 
+      from { opacity: 0; transform: translateY(10px); } 
+      to { opacity: 1; transform: translateY(0); } 
+    }
+
+    .animate-glitch {
+      animation: glitch 2s ease-out forwards;
+    }
+    @keyframes glitch {
+      0% { opacity: 1; }
+      10% { transform: translate(-10px, 0); opacity: 0.8; }
+      20% { transform: translate(10px, 0); opacity: 0.6; }
+      30% { transform: translate(-10px, 0); opacity: 0.8; }
+      40% { transform: translate(10px, 0); opacity: 0.4; }
+      50% { transform: translate(0, 0); opacity: 1; }
+      100% { opacity: 1; }
+    }
+
+    .animate-pulse-fast {
+      animation: pulseFast 0.5s ease-in-out infinite;
+    }
+    @keyframes pulseFast {
+      0%, 100% { opacity: 1; }
+      50% { opacity: 0.5; }
+    }
+
+    .pulse-button {
+      animation: pulseButton 1.5s ease-in-out infinite;
+    }
+    @keyframes pulseButton {
+      0%, 100% { box-shadow: 0 0 0 0 rgba(255, 45, 85, 0.4); }
+      50% { box-shadow: 0 0 0 20px rgba(255, 45, 85, 0); }
+    }
+
+    .shadow-glow-pink {
+      box-shadow: 0 0 20px rgba(255, 45, 85, 0.4);
+    }
+
+    .shadow-glow-green {
+      box-shadow: 0 0 20px rgba(48, 209, 88, 0.4);
+    }
+
+    .timer-glow {
+      text-shadow: 0 0 20px rgba(255, 45, 85, 0.3);
+    }
+  `}</style>
+
+  {/* Mobile Constraint Wrapper */}
+  <div className="w-full max-w-md h-full sm:h-[850px] sm:rounded-[3rem] sm:border-[8px] border-gray-900 relative overflow-hidden shadow-2xl">
+    {currentView === 'welcome' && renderWelcome()}
+    {currentView === 'onboarding' && renderOnboarding()}
+    {currentView === 'location-permission' && renderLocationPermission()}
+    {currentView === 'home' && renderHome()}
+    {currentView === 'chat' && renderChat()}
+    {currentView === 'settings' && renderSettings()}
+  </div>
+</div>
+```
+
+);
+}
